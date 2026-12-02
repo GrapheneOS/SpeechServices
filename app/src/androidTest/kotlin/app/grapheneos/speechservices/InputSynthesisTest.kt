@@ -120,7 +120,7 @@ class InputSynthesisTest {
             assertTrue("$name timed out", finished.await(120, TimeUnit.SECONDS))
             assertEquals(name, TextToSpeech.SUCCESS, status.get())
             assertEquals(name, AudioFormat.ENCODING_PCM_16BIT, audioFormat.get())
-            assertEquals(name, 22050, sampleRate.get())
+            assertEquals(name, 44100, sampleRate.get())
             assertEquals(name, 1, channelCount.get())
             assertTrue("$name produced no audio", bytes.get() > 0)
             assertTrue("$name produced silence", peak.get() > 0)

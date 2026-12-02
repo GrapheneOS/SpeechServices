@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">GrapheneOS Speech Services</string>
+    <string name="tts_sample_text">This is an example of speech synthesis in %1$s.</string>
 </resources>

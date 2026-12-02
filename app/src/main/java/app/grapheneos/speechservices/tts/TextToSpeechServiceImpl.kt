@@ -1,378 +1,429 @@
 package app.grapheneos.speechservices.tts
 
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import android.media.AudioFormat
-import android.os.SystemClock
 import android.speech.tts.SynthesisCallback
 import android.speech.tts.SynthesisRequest
 import android.speech.tts.TextToSpeech
 import android.speech.tts.TextToSpeechService
 import android.speech.tts.Voice
 import android.util.Log
-import androidx.media3.common.C
-import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.SonicAudioProcessor
-import app.grapheneos.speechservices.verboseLog
-import java.nio.ByteBuffer
+import java.io.IOException
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
-import kotlin.math.ceil
-import kotlin.math.min
+import java.util.concurrent.Future
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
-private const val TAG = "TextToSpeechServiceImpl"
-
-private val voiceInitExecutor = Executors.newCachedThreadPool {
-    Thread(it).apply {
-        priority = Thread.MAX_PRIORITY
-    }
-}
-
-typealias CancellationCheck = () -> Unit
-
-class CancelledRequestException : Exception()
-
-@androidx.media3.common.util.UnstableApi
+/** Speaks with the bundled RuneVox voices. */
 class TextToSpeechServiceImpl : TextToSpeechService() {
-    private val voiceResourcesInitLock = ReentrantLock()
-    private var voiceResources: VoiceResources? = null
+    private val stateLock = Any()
+    private val lifecycleExecutor: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "RuneVoxLifecycle").apply { isDaemon = true }
+        }
 
-    private val symbolTokenizer = SymbolTokenizer()
+    private var loading: Future<NativeVoice?>? = null
+    private var loaded: NativeVoice? = null
+    private var idleUnloadTask: ScheduledFuture<*>? = null
+    private var idleGeneration: Long = 0L
+    private var activeUsers: Int = 0
+    private var trimPending: Boolean = false
 
-    private val sonicAudioProcessor = SonicAudioProcessor()
+    @Volatile
+    private var closing: Boolean = false
 
-    override fun onGetVoices(): List<Voice> {
-        return supportedVoices
-    }
+    private val memoryCallbacks = object : ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) {
+            // Android 14+ (and minSdk 36) delivers UI_HIDDEN and BACKGROUND; ignore UI_HIDDEN so
+            // active TalkBack sessions do not thrash reloads, and unload asynchronously on BACKGROUND.
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                requestTrimUnload()
+            }
+        }
 
-    override fun onIsValidVoiceName(voiceName: String): Int {
-        return if (isVoiceAvailable(voiceName)) {
-            TextToSpeech.SUCCESS
-        } else {
-            TextToSpeech.ERROR
+        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() {
+            requestTrimUnload()
         }
     }
 
-    override fun onLoadVoice(voiceName: String): Int {
-        Log.d(TAG, "onLoadVoice parameters: voiceName: $voiceName")
-        prepareVoiceResourcesAsync(voiceName)
-        return TextToSpeech.SUCCESS
+    override fun onCreate() {
+        super.onCreate()
+        applicationContext.registerComponentCallbacks(memoryCallbacks)
     }
 
-    private fun prepareVoiceResourcesAsync(voiceName: String): VoiceResources? {
-        val voice = getAvailableVoiceByName(voiceName) ?: return null
-        return prepareVoiceResourcesAsync(voice)
-    }
-
-    private fun prepareVoiceResourcesAsync(voice: Voice): VoiceResources {
-        return voiceResourcesInitLock.withLock {
-            voiceResources?.let {
-                if (it.voice == voice) {
-                    return it
-                }
-                it.close()
-                voiceResources = null
+    @Suppress("TooGenericExceptionCaught") // Rust JNI maps native errors to RuntimeException.
+    override fun onSynthesizeText(request: SynthesisRequest, callback: SynthesisCallback) {
+        if (closing) {
+            failPreStart(callback, TextToSpeech.ERROR)
+            return
+        }
+        val targetVoice = resolveSynthesisVoice(
+            request.voiceName,
+            request.language,
+            request.country,
+            request.variant,
+        ) { localeKey -> VoicePreferences.getPreferredVoice(applicationContext, localeKey) }
+        if (targetVoice == null) {
+            failPreStart(callback, TextToSpeech.ERROR_INVALID_REQUEST)
+            return
+        }
+        var started = false
+        var callbackRefused = false
+        var leasedVoice: NativeVoice? = null
+        try {
+            leasedVoice = acquireVoice()
+            if (leasedVoice == null || closing) {
+                failPreStart(callback, TextToSpeech.ERROR)
+                return
             }
-            return@withLock loadVoiceResources(voiceInitExecutor, resources, voice).also {
-                voiceResources = it
+            leasedVoice.ensureVoiceLoaded(targetVoice)
+            // If Android's callback refuses start() (stopped in V1/V2 mode or failed), it has
+            // already recorded its terminal state; preserve it without calling error()/done().
+            if (callback.start(leasedVoice.sampleRateHz, AudioFormat.ENCODING_PCM_16BIT, 1) !=
+                TextToSpeech.SUCCESS
+            ) {
+                return
+            }
+            started = true
+            val pcmBuffer = ByteArray(maxOf(2, callback.maxBufferSize and 1.inv()))
+            val markerBuffer = IntArray(MARKER_BATCH_CAPACITY * 3)
+            val speed = maxOf(MIN_SPEECH_RATE, request.speechRate / 100f)
+            val pitch = maxOf(MIN_PITCH, request.pitch / 100f)
+            // A zero-width space becomes a normal space, so a leading one stays silent, an embedded one
+            // still separates words, and every position stays the same.
+            val text = request.charSequenceText?.toString().orEmpty().replace('\u200B', ' ')
+            var lastMarkerFrame = 0
+
+            leasedVoice.synthesize(
+                targetVoice,
+                text,
+                speed,
+                pitch,
+                usesDayFirstDates(applicationContext, text),
+                pcmBuffer,
+                markerBuffer,
+                object : NativeVoice.SynthesisSink {
+                    override fun onChunk(pcmBytes: Int, markerCount: Int): Boolean {
+                        if (closing) {
+                            callbackRefused = true
+                            return false
+                        }
+                        for (i in 0 until markerCount) {
+                            val base = i * 3
+                            val frame = markerBuffer[base]
+                            val start = markerBuffer[base + 1]
+                            val end = markerBuffer[base + 2]
+                            if (frame >= lastMarkerFrame &&
+                                start in 0 until end &&
+                                end <= text.length
+                            ) {
+                                lastMarkerFrame = frame
+                                callback.rangeStart(frame, start, end)
+                            }
+                        }
+                        if (pcmBytes > 0 &&
+                            callback.audioAvailable(pcmBuffer, 0, pcmBytes) !=
+                            TextToSpeech.SUCCESS
+                        ) {
+                            // Android stops the target callback before invoking onStop().
+                            // Returning false stops native synthesis immediately while
+                            // preserving the callback's own terminal state.
+                            callbackRefused = true
+                            return false
+                        }
+                        return true
+                    }
+                },
+            )
+            if (!callbackRefused && !closing) {
+                callback.done()
+            }
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            reportFailure(callback, started, callbackRefused, error)
+        } catch (error: ExecutionException) {
+            reportFailure(callback, started, callbackRefused, error.cause ?: error)
+        } catch (error: IOException) {
+            reportFailure(callback, started, callbackRefused, error)
+        } catch (error: RuntimeException) {
+            reportFailure(callback, started, callbackRefused, error)
+        } finally {
+            if (leasedVoice != null) {
+                releaseVoice()
             }
         }
     }
+
+    override fun onStop() {
+        // Under AOSP TextToSpeechService, stopForApp() releases the SynthHandler item lock before
+        // invoking parameterless onStop(), so SynthThread can finish utterance A and start B before
+        // A's onStop() runs. Per-request cancellation therefore stays strictly scoped to each
+        // request's SynthesisCallback refusal (start()/audioAvailable()), while AudioTrack playback
+        // is already halted synchronously by the framework inside callback.stop().
+    }
+
+    override fun onDestroy() {
+        synchronized(stateLock) {
+            closing = true
+            idleGeneration++
+            idleUnloadTask?.cancel(false)
+            idleUnloadTask = null
+            trimPending = false
+            loaded?.setCancelled(true)
+            val toClose = detachOnClosingIfIdleLocked()
+            if (toClose != null) {
+                lifecycleExecutor.execute { closeQuietly(toClose) }
+            }
+            lifecycleExecutor.shutdown()
+        }
+        applicationContext.unregisterComponentCallbacks(memoryCallbacks)
+        // Tear down framework synth/playback handlers first to release any blocked playback queue.
+        super.onDestroy()
+    }
+
+    override fun onGetLanguage(): Array<String> = arrayOf("eng", "USA", "")
+
+    override fun onIsLanguageAvailable(lang: String, country: String?, variant: String?): Int =
+        checkLanguageAvailability(lang, country, variant).status
+
+    override fun onLoadLanguage(lang: String, country: String?, variant: String?): Int {
+        val status = onIsLanguageAvailable(lang, country, variant)
+        if (status >= 0) {
+            prefetchAsync()
+        }
+        return status
+    }
+
+    override fun onGetVoices(): List<Voice> = supportedVoices
 
     override fun onGetDefaultVoiceNameFor(
         lang: String,
         country: String?,
         variant: String?,
-    ): String? {
-        verboseLog(TAG) {
-            "onGetDefaultVoiceNameFor parameters: lang: $lang, country: $country, variant: $variant"
-        }
+    ): String? = checkLanguageAvailability(lang, country, variant) { localeKey ->
+        VoicePreferences.getPreferredVoice(applicationContext, localeKey)
+    }.voice?.voiceName
 
-        return checkLanguageAvailability(lang, country, variant).voice?.name
+    override fun onIsValidVoiceName(voiceName: String): Int =
+        if (getRuneVoxVoiceByName(voiceName) != null) TextToSpeech.SUCCESS else TextToSpeech.ERROR
+
+    override fun onLoadVoice(voiceName: String): Int {
+        val status = onIsValidVoiceName(voiceName)
+        if (status == TextToSpeech.SUCCESS) {
+            prefetchAsync()
+        }
+        return status
     }
 
-    override fun onIsLanguageAvailable(lang: String, country: String?, variant: String?): Int {
-        verboseLog(TAG) {
-            "onIsLanguageAvailable parameters: lang: $lang, country: $country, variant: $variant"
-        }
-
-        return checkLanguageAvailability(lang, country, variant).status
-    }
-
-    override fun onLoadLanguage(lang: String, country: String?, variant: String?): Int {
-        Log.d(TAG, "onLoadLanguage parameters: lang: $lang, country: $country, variant: $variant")
-
-        val (languageAvailability, defaultVoice) = checkLanguageAvailability(
-            lang,
-            country,
-            variant,
-        )
-
-        when (languageAvailability) {
-            TextToSpeech.LANG_NOT_SUPPORTED, TextToSpeech.LANG_MISSING_DATA -> {
-                return languageAvailability
+    private fun prefetchAsync() {
+        synchronized(stateLock) {
+            if (closing || loaded != null || loading != null) {
+                return
             }
-        }
-        if (defaultVoice == null) {
-            return languageAvailability
-        }
-
-        prepareVoiceResourcesAsync(defaultVoice)
-
-        return languageAvailability
-    }
-
-    override fun onGetLanguage(): Array<String> {
-        Log.w(
-            TAG,
-            "onGetLanguage called, returning emptyArray(). Method is not supposed " +
-                "to be called on modern Android versions (API > 17).",
-        )
-        return emptyArray()
-    }
-
-    @Volatile
-    private var currentSynthesisRequest: SynthesisRequest? = null
-
-    override fun onSynthesizeText(request: SynthesisRequest, callback: SynthesisCallback) {
-        verboseLog(TAG) {
-            "onSynthesizeText parameters: charSequenceText: ${request.charSequenceText}, " +
-                "voiceName: ${request.voiceName}, language: ${request.language}, " +
-                "country: ${request.country}, variant: ${request.variant}, " +
-                "speechRate: ${request.speechRate}, pitch: ${request.pitch}, " +
-                "params.keySet(): ${request.params.keySet()}, " +
-                "callerUid: ${request.callerUid}, " +
-                "callback.maxBufferSize: ${callback.maxBufferSize}"
-        }
-
-        this.currentSynthesisRequest = request
-
-        val cancellationCheck = {
-            if (this.currentSynthesisRequest !== request) {
-                throw CancelledRequestException()
-            }
-        }
-
-        try {
-            synthesizeText(request, callback, cancellationCheck)
-        } catch (_: CancelledRequestException) {
-            verboseLog(TAG) { "onSynthesizeText: request cancelled" }
-        }
-
-        if (callback.hasStarted()) {
-            val res = callback.done()
-            if (res != TextToSpeech.SUCCESS && request === this.currentSynthesisRequest) {
-                Log.d(TAG, "onSynthesizeText: callback.done() returned ${statusToString(res)}")
-            }
-        }
-        currentSynthesisRequest = null
-    }
-
-    override fun onStop() {
-        val curRequest = currentSynthesisRequest
-        currentSynthesisRequest = null
-        verboseLog(TAG) {
-            if (curRequest != null) {
-                "onStop: canceled current SynthesisRequest"
-            } else {
-                "onStop: no current SynthesisRequest"
-            }
+            trimPending = false
+            loading = submitLoadLocked()
         }
     }
 
-    @Throws(CancelledRequestException::class)
-    private fun synthesizeText(
-        request: SynthesisRequest,
-        callback: SynthesisCallback,
-        cancellationCheck: CancellationCheck,
-    ) {
-        var timeToFirstAudio = -1L
-        val startTime = SystemClock.elapsedRealtime()
-
-        val requestVoice = getAvailableVoiceByName(request.voiceName)
-            ?: checkLanguageAvailability(
-                request.language,
-                request.country,
-                request.variant,
-            ).voice
-        if (requestVoice == null) {
-            callback.error(TextToSpeech.ERROR_INVALID_REQUEST)
-            return
-        }
-
-        val voiceResources = prepareVoiceResourcesAsync(requestVoice)
-
-        val startRet = callback.start(22050, AudioFormat.ENCODING_PCM_16BIT, 1)
-
-        if (startRet != TextToSpeech.SUCCESS) {
-            if (startRet != TextToSpeech.STOPPED) {
-                Log.e(TAG, "SynthesisCallback.start() returned ${statusToString(startRet)}")
+    private fun submitLoadLocked(): Future<NativeVoice?> {
+        val appAssets = applicationContext.assets
+        return lifecycleExecutor.submit<NativeVoice?> {
+            if (closing) {
+                return@submit null
             }
-            return
-        }
-
-        // TODO: support rangeStart()
-
-        val maxCallbackBufSize = callback.maxBufferSize
-        val callbackBuffer = cachedAudioCallbackByteBuf.let { cache ->
-            if (cache != null && cache.size >= maxCallbackBufSize) {
-                cache
-            } else {
-                ByteArray(maxCallbackBufSize).also { cachedAudioCallbackByteBuf = it }
-            }
-        }
-
-        sonicAudioProcessor.apply {
-            setOutputSampleRateHz(SonicAudioProcessor.SAMPLE_RATE_NO_CHANGE)
-            configure(
-                AudioProcessor.AudioFormat(
-                    22050,
-                    1,
-                    C.ENCODING_PCM_FLOAT,
-                ),
-            )
-            setSpeed(request.speechRate / 100F)
-            setPitch(request.pitch / 100F)
-        }
-
-        val phonemeChunks = TextSplitter(request.charSequenceText).asSequence().flatMap { chunk ->
-            cancellationCheck()
-            val phonemeText = voiceResources.englishPhonemizer.get().main(chunk, cancellationCheck)
-            PhonemeSplitter(phonemeText.first).asSequence()
-        }
-        phonemeChunks.forEach { phonemes ->
-            cancellationCheck()
-
-            verboseLog(TAG) { "Queued phonemes: $phonemes" }
-            val queuePhoneIds =
-                symbolTokenizer.encodeToIds(phonemes)
-
-            // Should be set to the input length that's supported by the decoder.
-            val yMaxLengthInBatch = 64
-
-            val encoderRes = voiceResources.encoder.get().run(queuePhoneIds)
-            val yLengthBatchesSize =
-                ceil(encoderRes.yLength.toFloat() / yMaxLengthInBatch.toFloat()).toInt()
-            for (splitIndex in 0..<yLengthBatchesSize) {
-                val startOfRange = splitIndex * yMaxLengthInBatch
-                val rangeLength = yMaxLengthInBatch
-                verboseLog(TAG) {
-                    "onSynthesizeText decoding: startOfRange: $startOfRange, rangeLength: $rangeLength"
+            var initialized = false
+            val created = try {
+                NativeVoice(appAssets).also { initialized = true }
+            } finally {
+                if (!initialized) {
+                    synchronized(stateLock) { loading = null }
                 }
-                val pcmFloats = voiceResources.decoder.get().run(
-                    encoderRes,
-                    startOfRange,
-                    rangeLength,
-                    ::getCachedFloatByteBuffer1,
-                    ::getCachedFloatByteBuffer2,
-                )
-
-                val result: ByteBuffer
-                if (!sonicAudioProcessor.isActive) {
-                    // no processing is needed
-                    result = pcmFloats
+            }
+            val trimmed: Boolean
+            val keep: Boolean
+            synchronized(stateLock) {
+                loading = null
+                trimmed = !closing && activeUsers == 0 && trimPending
+                keep = !closing && !trimmed
+                if (keep) {
+                    loaded = created
+                    loadCount.incrementAndGet()
+                    if (activeUsers == 0) {
+                        scheduleIdleUnloadLocked()
+                    }
                 } else {
-                    sonicAudioProcessor.flush(AudioProcessor.StreamMetadata.DEFAULT)
-                    sonicAudioProcessor.queueInput(pcmFloats)
-                    sonicAudioProcessor.queueEndOfStream()
-                    result = sonicAudioProcessor.getOutput()
+                    trimPending = false
                 }
+            }
+            if (keep) {
+                return@submit created
+            }
+            closeQuietly(created)
+            if (trimmed) {
+                unloadCount.incrementAndGet()
+            }
+            null
+        }
+    }
 
-                val resultFloat = result.asFloatBuffer()
+    private fun scheduleIdleUnloadLocked() {
+        if (closing || activeUsers > 0 || loaded == null) {
+            return
+        }
+        val gen = ++idleGeneration
+        idleUnloadTask?.cancel(false)
+        idleUnloadTask = lifecycleExecutor.schedule(
+            { unloadIfIdle(gen) },
+            IDLE_UNLOAD_DELAY_MS,
+            TimeUnit.MILLISECONDS,
+        )
+    }
 
-                val floatBufferSize = maxCallbackBufSize / 2
-                for (i in 0 until resultFloat.limit() step floatBufferSize) {
-                    cancellationCheck()
+    private fun detachOnClosingIfIdleLocked(): NativeVoice? {
+        if (!closing || activeUsers > 0) {
+            return null
+        }
+        val toClose = loaded
+        loaded = null
+        loading = null
+        return toClose
+    }
 
-                    val chunkLength = min(floatBufferSize, resultFloat.limit() - i)
+    private fun acquireVoice(): NativeVoice? {
+        val future: Future<NativeVoice?>
+        synchronized(stateLock) {
+            if (closing) {
+                return null
+            }
+            idleGeneration++
+            idleUnloadTask?.cancel(false)
+            idleUnloadTask = null
+            trimPending = false
+            loaded?.let { existing ->
+                activeUsers++
+                return existing
+            }
+            future = loading ?: submitLoadLocked().also { loading = it }
+            activeUsers++
+        }
+        var voice: NativeVoice? = null
+        try {
+            voice = future.get()?.takeUnless { closing }
+        } finally {
+            // An interrupted load stays registered in `loading`, so a retry reuses it.
+            if (voice == null) {
+                releaseVoice()
+            }
+        }
+        return voice
+    }
 
-                    // convert audio to PCM_S16LE since PCM_FLOAT is not supported by
-                    // SynthesisCallback.audioAvailable() as of SDK 36.1
-                    for (chunkIdx in 0 until chunkLength) {
-                        val sample = (
-                            resultFloat.get(i + chunkIdx)
-                                .coerceIn(-1f, 1f) * 32767.0f
-                            ).toInt()
-                        val off = chunkIdx shl 1
-                        callbackBuffer[off] = (sample and 0xFF).toByte()
-                        callbackBuffer[off + 1] = ((sample ushr 8) and 0xFF).toByte()
-                    }
-
-                    if (timeToFirstAudio == -1L) {
-                        timeToFirstAudio =
-                            SystemClock.elapsedRealtime() - startTime
-                        Log.d(TAG, "time-to-first-audio: $timeToFirstAudio")
-                    }
-
-                    val result = callback.audioAvailable(callbackBuffer, 0, chunkLength shl 1)
-
-                    if (result != TextToSpeech.SUCCESS) {
-                        if (currentSynthesisRequest === request) {
-                            Log.d(TAG, "audioAvailable returned ${statusToString(result)}")
-                        } else {
-                            verboseLog(TAG) { "audioAvailable returned ${statusToString(result)}" }
-                        }
-                        if (result != TextToSpeech.STOPPED) {
-                            callback.error(TextToSpeech.ERROR_OUTPUT)
-                        }
-                        return
-                    }
+    private fun releaseVoice() {
+        val toClose = synchronized(stateLock) {
+            check(activeUsers > 0) { "Voice released more often than acquired" }
+            activeUsers--
+            if (activeUsers == 0 && !closing) {
+                if (trimPending && loaded != null) {
+                    unloadNowLocked()
+                } else {
+                    scheduleIdleUnloadLocked()
                 }
-                check(!sonicAudioProcessor.output.hasRemaining())
+            }
+            detachOnClosingIfIdleLocked()
+        }
+        if (toClose != null) {
+            closeQuietly(toClose)
+        }
+    }
+
+    private fun requestTrimUnload() {
+        synchronized(stateLock) {
+            if (closing || (loaded == null && loading == null)) {
+                return
+            }
+            if (activeUsers > 0 || loaded == null) {
+                trimPending = true
+                return
+            }
+            unloadNowLocked()
+        }
+    }
+
+    private fun unloadNowLocked() {
+        trimPending = false
+        idleUnloadTask?.cancel(false)
+        idleUnloadTask = null
+        val gen = ++idleGeneration
+        lifecycleExecutor.execute { unloadIfIdle(gen) }
+    }
+
+    private fun unloadIfIdle(expectedGen: Long) {
+        val toClose = synchronized(stateLock) {
+            if (closing || activeUsers > 0 || idleGeneration != expectedGen) {
+                return
+            }
+            val voice = loaded
+            loaded = null
+            idleUnloadTask = null
+            voice
+        }
+        if (toClose != null) {
+            closeQuietly(toClose)
+            unloadCount.incrementAndGet()
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun closeQuietly(voice: NativeVoice) {
+        try {
+            voice.close()
+        } catch (error: Exception) {
+            Log.e(TAG, "Close failed", error)
+        }
+    }
+
+    private fun reportFailure(
+        callback: SynthesisCallback,
+        started: Boolean,
+        callbackRefused: Boolean,
+        error: Throwable,
+    ) {
+        if (!callbackRefused && !closing && !callback.hasFinished()) {
+            Log.e(TAG, "Synthesis failed", error)
+            if (started) {
+                // Framework playImpl() calls done() once for started callbacks; calling done()
+                // here too would dispatch duplicate onError() on FileSynthesisCallback.
+                callback.error()
+            } else {
+                failPreStart(callback, TextToSpeech.ERROR)
             }
         }
     }
 
-    // should be used only on the synthesis thread
-    private var cachedAudioCallbackByteBuf: ByteArray? = null
-    private var cachedFloatByteBuffer1: FloatByteBuffer? = null
-    private var cachedFloatByteBuffer2: FloatByteBuffer? = null
+    companion object {
+        private const val TAG = "RuneVoxVoice"
+        private const val MIN_SPEECH_RATE = 0.1f
+        private const val MIN_PITCH = 0.25f
+        private const val MARKER_BATCH_CAPACITY = 64
+        private const val IDLE_UNLOAD_DELAY_MS = 60_000L
 
-    // should be called on the synthesis thread
-    private fun getCachedFloatByteBuffer1(requiredCapacity: Int): FloatByteBuffer {
-        return FloatByteBuffer.getOrAlloc(cachedFloatByteBuffer1, requiredCapacity) {
-            cachedFloatByteBuffer1 =
-                it
-        }
-    }
+        internal val loadCount = AtomicInteger(0)
+        internal val unloadCount = AtomicInteger(0)
 
-    // should be called on the synthesis thread
-    private fun getCachedFloatByteBuffer2(requiredCapacity: Int): FloatByteBuffer {
-        return FloatByteBuffer.getOrAlloc(cachedFloatByteBuffer2, requiredCapacity) {
-            cachedFloatByteBuffer2 =
-                it
-        }
-    }
-
-    override fun onTrimMemory(level: Int) {
-        Log.d(TAG, "onTrimMemory: $level")
-        if (level >= TRIM_MEMORY_BACKGROUND) {
-            cachedFloatByteBuffer1 = null
-            cachedFloatByteBuffer2 = null
-            cachedAudioCallbackByteBuf = null
-        }
-    }
-
-    override fun onDestroy() {
-        Log.d(TAG, "onDestroy")
-        super.onDestroy()
-        currentSynthesisRequest = null
-        voiceResourcesInitLock.withLock {
-            voiceResources?.let {
-                voiceInitExecutor.submit<Unit> {
-                    it.close()
-                }
-                voiceResources = null
+        private fun failPreStart(callback: SynthesisCallback, errorCode: Int) {
+            if (errorCode == TextToSpeech.ERROR) {
+                callback.error()
+            } else {
+                callback.error(errorCode)
             }
-        }
-        sonicAudioProcessor.reset()
-    }
-
-    private fun statusToString(status: Int): String {
-        return when (status) {
-            TextToSpeech.SUCCESS -> "SUCCESS"
-            TextToSpeech.ERROR -> "ERROR"
-            TextToSpeech.STOPPED -> "STOPPED"
-            else -> status.toString()
+            callback.done()
         }
     }
 }

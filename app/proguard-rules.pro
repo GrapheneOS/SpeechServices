@@ -1,6 +1,5 @@
--keep class ai.onnxruntime.** { *; }
-# TODO: make rules less broad
--keep class opennlp.tools.ml.** { *; }
--keep class opennlp.tools.postag.** { *; }
--keep class opennlp.tools.tokenize.TokenizerFactory { *; }
--keep class opennlp.tools.util.featuregen.** { *; }
+# RuneVox finds this callback by name.
+-keep interface app.grapheneos.speechservices.tts.NativeVoice$SynthesisSink { *; }
+-keepclassmembers class * implements app.grapheneos.speechservices.tts.NativeVoice$SynthesisSink {
+    public boolean onChunk(int, int);
+}
