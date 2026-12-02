@@ -36,6 +36,11 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".TtsSettingsActivity"
+            android:exported="true"
+            android:label="@string/tts_settings_title"
+            android:theme="@style/Theme.SpeechServices" />
     </application>
 
 </manifest>

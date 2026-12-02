@@ -306,6 +306,15 @@ THE SOFTWARE.
 
 RuneVox's `CREDITS` contains the complete notices for everything it includes or was trained with: Hi-Fi TTS, CSTR VCTK, Misaki, CMUdict, VOA Editorials, Brandeis MOT, Open English WordNet, the `Symbols.kt` phone table from an earlier version of Speech Services (MIT), Sonic from AndroidX Media3 (Apache-2.0), the Rust standard library (`MIT OR Apache-2.0`, `Unicode-3.0`), all linked Rust crates, and the projects its training code is based on.
 
+## Google Material Design Icons
+
+Source: [Google Material Design Icons](https://github.com/google/material-design-icons/tree/b3f05bfbf4329a5b63f50a720f867c2bac163f98) (commit `b3f05bfbf4329a5b63f50a720f867c2bac163f98`)
+License: Apache License, Version 2.0 (full license text included above)
+
+- `app/src/main/res/drawable/ic_arrow_back.xml`: adapted from [`src/navigation/arrow_back/materialicons/24px.svg`](https://github.com/google/material-design-icons/blob/b3f05bfbf4329a5b63f50a720f867c2bac163f98/src/navigation/arrow_back/materialicons/24px.svg); SVG glyph converted to Android VectorDrawable XML.
+- `app/src/main/res/drawable/ic_play_arrow.xml`: adapted from [`src/av/play_arrow/materialicons/24px.svg`](https://github.com/google/material-design-icons/blob/b3f05bfbf4329a5b63f50a720f867c2bac163f98/src/av/play_arrow/materialicons/24px.svg); SVG glyph converted to Android VectorDrawable XML.
+- `app/src/main/res/drawable/ic_stop.xml`: adapted from [`src/av/stop/materialicons/24px.svg`](https://github.com/google/material-design-icons/blob/b3f05bfbf4329a5b63f50a720f867c2bac163f98/src/av/stop/materialicons/24px.svg); SVG glyph converted to Android VectorDrawable XML.
+
 ## Gradle Wrapper (`9.9.4`)
 
 Source: [Gradle `v9.9.4`](https://github.com/gradle/gradle/releases/tag/v9.9.4) ([`gradle-9.9.4-bin.zip`](https://services.gradle.org/distributions/gradle-9.9.4-bin.zip), [Gradle Release Checksums](https://gradle.org/release-checksums/))

@@ -12,6 +12,9 @@
 -keep class app.grapheneos.speechservices.tts.LocaleConversionKt { *; }
 -keep class app.grapheneos.speechservices.tts.VoicesKt { *; }
 -keep class app.grapheneos.speechservices.tts.VoicePreferences { *; }
+-keep class app.grapheneos.speechservices.tts.PreviewControls { *; }
+-keep class app.grapheneos.speechservices.tts.VoicePreviewPlayer { *; }
+-keep enum app.grapheneos.speechservices.tts.VoicePreviewPlayer$Outcome { *; }
 -keep class androidx.tracing.** { *; }
 -keep class kotlin.Lazy { *; }
 -keep class kotlin.LazyKt** { *; }
