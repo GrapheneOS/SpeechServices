@@ -50,6 +50,8 @@ class InputSynthesisTest {
                 "negative" to "$-9223372036854775808",
                 "links" to "[Hello](-) [world](2147483648).",
                 "long-digits" to "$" + "9".repeat(125),
+                "leading-zwsp" to "\u200BTurn left",
+                "embedded-zwsp" to "We are now\u200Bhere.",
             )
             for ((name, text) in cases) {
                 synthesize(tts, text, name, context.cacheDir)
