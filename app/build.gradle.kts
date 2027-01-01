@@ -154,7 +154,7 @@ android {
     defaultConfig {
         applicationId = "app.grapheneos.speechservices"
         minSdk = 36
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 4
         versionName = versionCode.toString()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
