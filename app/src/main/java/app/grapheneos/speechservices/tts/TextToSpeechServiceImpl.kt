@@ -96,17 +96,16 @@ class TextToSpeechServiceImpl : TextToSpeechService() {
             val markerBuffer = IntArray(MARKER_BATCH_CAPACITY * 3)
             val speed = maxOf(MIN_SPEECH_RATE, request.speechRate / 100f)
             val pitch = maxOf(MIN_PITCH, request.pitch / 100f)
-            // A zero-width space becomes a normal space, so a leading one stays silent, an embedded one
-            // still separates words, and every position stays the same.
-            val text = request.charSequenceText?.toString().orEmpty().replace('\u200B', ' ')
+            val spoken = SpokenText.from(request.charSequenceText)
             var lastMarkerFrame = 0
+            var lastSourceRange: Pair<Int, Int>? = null
 
             leasedVoice.synthesize(
                 targetVoice,
-                text,
+                spoken.text,
                 speed,
                 pitch,
-                usesDayFirstDates(applicationContext, text),
+                usesDayFirstDates(applicationContext, spoken.text),
                 pcmBuffer,
                 markerBuffer,
                 object : NativeVoice.SynthesisSink {
@@ -120,12 +119,18 @@ class TextToSpeechServiceImpl : TextToSpeechService() {
                             val frame = markerBuffer[base]
                             val start = markerBuffer[base + 1]
                             val end = markerBuffer[base + 2]
-                            if (frame >= lastMarkerFrame &&
-                                start in 0 until end &&
-                                end <= text.length
+                            if (frame < lastMarkerFrame ||
+                                start !in 0 until end ||
+                                end > spoken.text.length
                             ) {
+                                continue
+                            }
+                            val sourceRange = spoken.sourceRange(start, end)
+                            // A TtsSpan can replace one word with several.
+                            if (sourceRange != lastSourceRange) {
                                 lastMarkerFrame = frame
-                                callback.rangeStart(frame, start, end)
+                                lastSourceRange = sourceRange
+                                callback.rangeStart(frame, sourceRange.first, sourceRange.second)
                             }
                         }
                         if (pcmBytes > 0 &&

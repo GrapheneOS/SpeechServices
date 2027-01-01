@@ -10,6 +10,8 @@
 -keep enum app.grapheneos.speechservices.tts.RuneVoxVoice { *; }
 -keep class app.grapheneos.speechservices.tts.LanguageAvailability { *; }
 -keep class app.grapheneos.speechservices.tts.LocaleConversionKt { *; }
+-keep class app.grapheneos.speechservices.tts.SpokenText { *; }
+-keep class app.grapheneos.speechservices.tts.SpokenText$Companion { *; }
 -keep class app.grapheneos.speechservices.tts.VoicesKt { *; }
 -keep class app.grapheneos.speechservices.tts.VoicePreferences { *; }
 -keep class app.grapheneos.speechservices.tts.PreviewControls { *; }
