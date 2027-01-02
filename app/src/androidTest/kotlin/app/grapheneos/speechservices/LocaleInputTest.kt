@@ -39,7 +39,7 @@ class LocaleInputTest {
             assertEquals(Locale.ENGLISH, deprecatedLocaleToModern("eng", country, null))
             val result = checkLanguageAvailability("eng", country, null)
             assertEquals(country, TextToSpeech.LANG_AVAILABLE, result.status)
-            assertEquals(country, "en_US", result.voice?.name)
+            assertEquals(country, "en_US", result.voice?.localeKey)
         }
     }
 
@@ -49,7 +49,7 @@ class LocaleInputTest {
             assertEquals(Locale.US, deprecatedLocaleToModern("eng", "USA", variant))
             val result = checkLanguageAvailability("eng", "USA", variant)
             assertEquals(variant, TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE, result.status)
-            assertEquals(variant, "en_US", result.voice?.name)
+            assertEquals(variant, "en_US", result.voice?.localeKey)
         }
     }
 }

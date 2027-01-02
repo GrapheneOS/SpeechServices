@@ -50,6 +50,8 @@ class InputSynthesisTest {
                 "negative" to "$-9223372036854775808",
                 "links" to "[Hello](-) [world](2147483648).",
                 "long-digits" to "$" + "9".repeat(125),
+                "leading-zwsp" to "\u200BTurn left",
+                "embedded-zwsp" to "We are now\u200Bhere.",
             )
             for ((name, text) in cases) {
                 synthesize(tts, text, name, context.cacheDir)
@@ -120,7 +122,7 @@ class InputSynthesisTest {
             assertTrue("$name timed out", finished.await(120, TimeUnit.SECONDS))
             assertEquals(name, TextToSpeech.SUCCESS, status.get())
             assertEquals(name, AudioFormat.ENCODING_PCM_16BIT, audioFormat.get())
-            assertEquals(name, 22050, sampleRate.get())
+            assertEquals(name, 44100, sampleRate.get())
             assertEquals(name, 1, channelCount.get())
             assertTrue("$name produced no audio", bytes.get() > 0)
             assertTrue("$name produced silence", peak.get() > 0)

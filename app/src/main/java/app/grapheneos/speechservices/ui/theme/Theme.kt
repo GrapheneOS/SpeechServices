@@ -14,9 +14,7 @@ fun SpeechServicesTheme(
 ) {
     val context = LocalContext.current
     val colorScheme = if (darkTheme) {
-        dynamicDarkColorScheme(
-            context,
-        )
+        dynamicDarkColorScheme(context)
     } else {
         dynamicLightColorScheme(context)
     }

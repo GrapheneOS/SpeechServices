@@ -5,14 +5,16 @@ import android.content.Intent
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import app.grapheneos.speechservices.tts.checkLanguageAvailability
+import java.util.Locale
 
+/** Returns a localized sample when Android queries the TTS engine. */
 class GetSampleTextActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val intent = this.intent
         // as of Android 16 QPR2, these identifiers are hardcoded:
         // https://github.com/GrapheneOS/platform_packages_apps_Settings/blob/826089f4e79b4c4a1079a0d60454c508a015fa9f/src/com/android/settings/tts/TextToSpeechSettings.java#L491
-        val language = intent.getStringExtra("language") ?: ""
+        val language = intent.getStringExtra("language").orEmpty()
         val country = intent.getStringExtra("country")
         val variant = intent.getStringExtra("variant")
 
@@ -34,9 +36,10 @@ class GetSampleTextActivity : Activity() {
 
         val result = Intent()
         if (isAvailable) {
+            val voice = checkNotNull(defaultVoice)
             result.putExtra(
                 TextToSpeech.Engine.EXTRA_SAMPLE_TEXT,
-                "This is an example of speech synthesis in ${defaultVoice!!.locale.displayName}.",
+                getString(R.string.tts_sample_text, voice.locale.getDisplayName(Locale.ENGLISH)),
             )
         }
         val resultCode = // No granularity; only accepts LANG_AVAILABLE for availability.
