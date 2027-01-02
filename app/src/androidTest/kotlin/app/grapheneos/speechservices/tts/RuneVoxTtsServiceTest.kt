@@ -119,12 +119,14 @@ class RuneVoxTtsServiceTest {
             val localeNz = Locale.Builder().setLanguage("en").setRegion("NZ").build()
             val expectedLocalesByName = LinkedHashMap<String, Locale>().apply {
                 put("en_US", Locale.US)
+                put("en_US-1", Locale.US)
                 put("en_US-2", Locale.US)
                 put("en_US-3", Locale.US)
                 put("en_US-4", Locale.US)
                 put("en_US-5", Locale.US)
                 put("en_US-6", Locale.US)
                 put("en_GB", Locale.UK)
+                put("en_GB-1", Locale.UK)
                 put("en_GB-2", Locale.UK)
                 put("en_GB-3", Locale.UK)
                 put("en_GB-4", Locale.UK)
@@ -133,12 +135,18 @@ class RuneVoxTtsServiceTest {
                 put("en_CA", Locale.CANADA)
                 put("en_AU", localeAu)
                 put("en_IN", localeIn)
+                put("en_IN-1", localeIn)
                 put("en_IN-2", localeIn)
                 put("en_IE", localeIe)
                 put("en_ZA", localeZa)
+                put("en_ZA-1", localeZa)
                 put("en_ZA-2", localeZa)
             }
-            assertEquals("Expected all 19 bundled voices", 19, advertisedVoices.size)
+            assertEquals(
+                "Expected 19 bundled voices and 4 that follow the user's choice",
+                23,
+                advertisedVoices.size,
+            )
             assertEquals(expectedLocalesByName.keys, advertisedVoices.map { it.name }.toSet())
             for (voice in advertisedVoices) {
                 assertEquals(
@@ -154,7 +162,7 @@ class RuneVoxTtsServiceTest {
             val defaultVoiceName = tts.defaultVoice?.name
             if (defaultVoiceName != null) {
                 assertTrue(
-                    "Default voice ($defaultVoiceName) must be one of the 19 bundled voices",
+                    "Default voice ($defaultVoiceName) must be one of the advertised voices",
                     defaultVoiceName in expectedLocalesByName.keys,
                 )
             }
@@ -399,95 +407,78 @@ class RuneVoxTtsServiceTest {
                 TextToSpeechServiceImpl.loadCount.get(),
             )
 
-            // Regional setLanguage() selects the corresponding regional default voice (and falls
-            // back to en_US for unmapped English regions like en_NZ).
-            val regionalExpectations = LinkedHashMap<Locale, String>().apply {
-                put(Locale.UK, "en_GB")
-                put(Locale.CANADA, "en_CA")
-                put(localeAu, "en_AU")
-                put(localeIn, "en_IN")
-                put(localeIe, "en_IE")
-                put(localeZa, "en_ZA")
-                put(localeNz, "en_US")
+            // setLanguage() selects the region's own voice name, which starts as its built-in default
+            // (and falls back to en_US for unmapped English regions like en_NZ).
+            val regionalExpectations = LinkedHashMap<Locale, Pair<String, String>>().apply {
+                put(Locale.US, "en_US" to "en_US-1")
+                put(Locale.UK, "en_GB" to "en_GB-1")
+                put(Locale.CANADA, "en_CA" to "en_CA")
+                put(localeAu, "en_AU" to "en_AU")
+                put(localeIn, "en_IN" to "en_IN-1")
+                put(localeIe, "en_IE" to "en_IE")
+                put(localeZa, "en_ZA" to "en_ZA-1")
+                put(localeNz, "en_US" to "en_US-1")
             }
-            for ((locale, expectedVoiceName) in regionalExpectations) {
+            for ((locale, expected) in regionalExpectations) {
+                val (expectedName, expectedOutput) = expected
                 assertTrue(
                     "setLanguage($locale) should succeed",
                     tts.setLanguage(locale) >= TextToSpeech.LANG_AVAILABLE,
                 )
                 assertEquals(
-                    "setLanguage($locale) should select $expectedVoiceName",
-                    expectedVoiceName,
+                    "setLanguage($locale) should select $expectedName",
+                    expectedName,
                     tts.voice?.name,
                 )
                 val langWav = cacheWav("lang_${locale.country}.wav")
                 runToFile(tts, records, shortPrompt, langWav, "u_lang_${locale.country}")
                 assertTrue(
-                    "setLanguage($locale) output must match $expectedVoiceName byte for byte",
-                    langWav.readBytes().contentEquals(
-                        checkNotNull(voiceOutputs[expectedVoiceName]),
-                    ),
+                    "setLanguage($locale) output must match $expectedOutput byte for byte",
+                    langWav.readBytes().contentEquals(checkNotNull(voiceOutputs[expectedOutput])),
                 )
             }
 
-            // Per-locale user voice preferences (stored in device-protected storage) override
-            // setLanguage() defaults without overriding explicit setVoice() requests.
-            VoicePreferences.setPreferredVoice(context, RuneVoxVoice.EnUs3)
-            VoicePreferences.setPreferredVoice(context, RuneVoxVoice.EnGb3)
-            VoicePreferences.setPreferredVoice(context, RuneVoxVoice.EnIn2)
-            VoicePreferences.setPreferredVoice(context, RuneVoxVoice.EnZa2)
+            // Changing a region's voice must reach a connected client that has already selected the
+            // language. Screen readers don't select it again, so this must not either.
+            val customVoices = listOf(
+                Locale.US to RuneVoxVoice.EnUs2,
+                Locale.US to RuneVoxVoice.EnUs3,
+                Locale.UK to RuneVoxVoice.EnGb3,
+                localeIn to RuneVoxVoice.EnIn2,
+                localeZa to RuneVoxVoice.EnZa2,
+            )
+            for ((locale, customVoice) in customVoices) {
+                assertTrue(tts.setLanguage(locale) >= TextToSpeech.LANG_AVAILABLE)
+                VoicePreferences.setPreferredVoice(context, customVoice)
+                val customWav = cacheWav("custom_${customVoice.voiceName}.wav")
+                runToFile(tts, records, shortPrompt, customWav, "u_${customVoice.voiceName}")
+                assertTrue(
+                    "A connected $locale client must switch to ${customVoice.voiceName}",
+                    customWav.readBytes()
+                        .contentEquals(checkNotNull(voiceOutputs[customVoice.voiceName])),
+                )
+            }
             assertEquals(
                 "Expected custom voice selections",
                 setOf("en_US", "en_GB", "en_IN", "en_ZA"),
                 VoicePreferences.getCustomVoices(context).keys,
             )
-            assertTrue(tts.setLanguage(Locale.US) >= TextToSpeech.LANG_AVAILABLE)
-            assertEquals("Preferred en_US voice must be selected", "en_US-3", tts.voice?.name)
-            val prefUsWav = cacheWav("pref_us.wav")
-            runToFile(tts, records, shortPrompt, prefUsWav, "u_pref_us")
-            assertTrue(
-                "Preferred en_US-3 synthesis must match en_US-3 byte for byte",
-                prefUsWav.readBytes().contentEquals(checkNotNull(voiceOutputs["en_US-3"])),
-            )
-            assertTrue(tts.setLanguage(Locale.UK) >= TextToSpeech.LANG_AVAILABLE)
-            assertEquals("Preferred en_GB voice must be selected", "en_GB-3", tts.voice?.name)
-            val prefGbWav = cacheWav("pref_gb.wav")
-            runToFile(tts, records, shortPrompt, prefGbWav, "u_pref_gb")
-            assertTrue(
-                "Preferred en_GB-3 synthesis must match en_GB-3 byte for byte",
-                prefGbWav.readBytes().contentEquals(checkNotNull(voiceOutputs["en_GB-3"])),
-            )
-            assertTrue(tts.setLanguage(localeIn) >= TextToSpeech.LANG_AVAILABLE)
-            assertEquals("Preferred en_IN voice must be selected", "en_IN-2", tts.voice?.name)
-            val prefInWav = cacheWav("pref_in.wav")
-            runToFile(tts, records, shortPrompt, prefInWav, "u_pref_in")
-            assertTrue(
-                "Preferred en_IN-2 synthesis must match en_IN-2 byte for byte",
-                prefInWav.readBytes().contentEquals(checkNotNull(voiceOutputs["en_IN-2"])),
-            )
-            assertTrue(tts.setLanguage(localeZa) >= TextToSpeech.LANG_AVAILABLE)
-            assertEquals("Preferred en_ZA voice must be selected", "en_ZA-2", tts.voice?.name)
-            val prefZaWav = cacheWav("pref_za.wav")
-            runToFile(tts, records, shortPrompt, prefZaWav, "u_pref_za")
-            assertTrue(
-                "Preferred en_ZA-2 synthesis must match en_ZA-2 byte for byte",
-                prefZaWav.readBytes().contentEquals(checkNotNull(voiceOutputs["en_ZA-2"])),
-            )
             assertTrue(tts.setLanguage(localeNz) >= TextToSpeech.LANG_AVAILABLE)
-            assertEquals(
-                "Unmapped English region en_NZ should fall back to preferred US voice",
-                "en_US-3",
-                tts.voice?.name,
+            val customNzWav = cacheWav("custom_nz.wav")
+            runToFile(tts, records, shortPrompt, customNzWav, "u_custom_nz")
+            assertTrue(
+                "Unmapped English region en_NZ should use the preferred US voice",
+                customNzWav.readBytes().contentEquals(checkNotNull(voiceOutputs["en_US-3"])),
             )
             assertEquals(
                 TextToSpeech.SUCCESS,
-                tts.setVoice(checkNotNull(voicesByName["en_US"])),
+                tts.setVoice(checkNotNull(voicesByName["en_US-1"])),
             )
             val explicitUsWav = cacheWav("explicit_us.wav")
             runToFile(tts, records, shortPrompt, explicitUsWav, "u_explicit_us")
             assertTrue(
-                "Explicit setVoice(en_US) must not be overridden by US preference",
-                explicitUsWav.readBytes().contentEquals(checkNotNull(voiceOutputs["en_US"])),
+                "Explicit setVoice(en_US-1) must not be overridden by US preference",
+                explicitUsWav.readBytes().contentEquals(checkNotNull(voiceOutputs["en_US-1"])),
             )
             // An empty or no longer installed voiceName must still speak, using the preferred voice
             // for the requested region.
@@ -514,27 +505,26 @@ class RuneVoxTtsServiceTest {
                         .contentEquals(checkNotNull(voiceOutputs[case.expectedName])),
                 )
             }
+            assertTrue(tts.setLanguage(Locale.US) >= TextToSpeech.LANG_AVAILABLE)
             VoicePreferences.clearAll(context)
             assertTrue(
                 "Reset must clear custom selections",
                 VoicePreferences.getCustomVoices(context).isEmpty(),
             )
-            assertTrue(tts.setLanguage(Locale.US) >= TextToSpeech.LANG_AVAILABLE)
-            assertEquals("Reset must restore default en_US", "en_US", tts.voice?.name)
-            assertTrue(tts.setLanguage(Locale.UK) >= TextToSpeech.LANG_AVAILABLE)
-            assertEquals("Reset must restore default en_GB", "en_GB", tts.voice?.name)
-            assertTrue(tts.setLanguage(localeIn) >= TextToSpeech.LANG_AVAILABLE)
-            assertEquals("Reset must restore default en_IN", "en_IN", tts.voice?.name)
-            assertTrue(tts.setLanguage(localeZa) >= TextToSpeech.LANG_AVAILABLE)
-            assertEquals("Reset must restore default en_ZA", "en_ZA", tts.voice?.name)
+            val resetWav = cacheWav("reset.wav")
+            runToFile(tts, records, shortPrompt, resetWav, "u_reset")
+            assertTrue(
+                "A connected client must return to en_US-1 after Reset",
+                resetWav.readBytes().contentEquals(checkNotNull(voiceOutputs["en_US-1"])),
+            )
 
             // Switching back to an earlier voice must give the same audio.
-            assertEquals(TextToSpeech.SUCCESS, tts.setVoice(checkNotNull(voicesByName["en_US"])))
+            assertEquals(TextToSpeech.SUCCESS, tts.setVoice(checkNotNull(voicesByName["en_US-1"])))
             val wavReturnDefault = cacheWav("return_default.wav")
             runToFile(tts, records, shortPrompt, wavReturnDefault, "u_return_default")
             assertTrue(
                 "A -> B -> A return to default voice must be byte-identical",
-                wavReturnDefault.readBytes().contentEquals(checkNotNull(voiceOutputs["en_US"])),
+                wavReturnDefault.readBytes().contentEquals(checkNotNull(voiceOutputs["en_US-1"])),
             )
             assertEquals(TextToSpeech.SUCCESS, tts.setVoice(checkNotNull(voicesByName["en_US-2"])))
             val wavReturnVoice2 = cacheWav("return_v2.wav")
@@ -1017,10 +1007,10 @@ class RuneVoxTtsServiceTest {
             waitForNode("Voices heading") { it.text?.toString() == "Voices" && it.isHeading }
 
             // Selecting a voice saves it and moves the selection.
-            assertTrue("en_US must start selected", voiceRow("en_US").isSelectedVoice())
+            assertTrue("en_US-1 must start selected", voiceRow("en_US-1").isSelectedVoice())
             assertTrue(voiceRow("en_US-2").performAction(ACTION_CLICK.id))
             waitUntil("en_US-2 selected") {
-                voiceRow("en_US-2").isSelectedVoice() && !voiceRow("en_US").isSelectedVoice()
+                voiceRow("en_US-2").isSelectedVoice() && !voiceRow("en_US-1").isSelectedVoice()
             }
             assertEquals(
                 RuneVoxVoice.EnUs2,
@@ -1033,7 +1023,7 @@ class RuneVoxTtsServiceTest {
                     .firstSelfOrParent { it.isClickable }
                     .performAction(ACTION_CLICK.id),
             )
-            waitUntil("en_US selected after Reset") { voiceRow("en_US").isSelectedVoice() }
+            waitUntil("en_US-1 selected after Reset") { voiceRow("en_US-1").isSelectedVoice() }
             waitUntil("Reset hidden") { findNode { it.text?.toString() == "Reset" } == null }
             assertTrue(VoicePreferences.getCustomVoices(context).isEmpty())
 
@@ -1194,6 +1184,20 @@ class RuneVoxTtsServiceTest {
             RuneVoxVoice.EnGb2,
             resolveSynthesisVoice("en_GB-2", "eng", "USA", ""),
         )
+        // A region's name follows the user's choice for that region, not for the request's locale.
+        val choices = listOf(RuneVoxVoice.EnUs3, RuneVoxVoice.EnGb3).associateBy { it.localeKey }
+        assertEquals(
+            RuneVoxVoice.EnGb3,
+            resolveSynthesisVoice("en_GB", "eng", "USA", "", choices::get),
+        )
+        assertEquals(
+            RuneVoxVoice.EnUs,
+            resolveSynthesisVoice("en_US-1", "eng", "USA", "", choices::get),
+        )
+        assertEquals(
+            RuneVoxVoice.EnIn,
+            resolveSynthesisVoice("en_IN", "eng", "IND", "", choices::get),
+        )
         assertEquals(
             defaultRuneVoxVoice,
             resolveSynthesisVoice("en_US-unknown", "eng", "USA", ""),
@@ -1246,6 +1250,11 @@ class RuneVoxTtsServiceTest {
             mapOf("preferred_voice_en_GB" to "en_GB-3"),
             rawPreferences.all,
         )
+        assertEquals(RuneVoxVoice.EnGb3, VoicePreferences.getPreferredVoice(context, "en_GB"))
+
+        // The built-in default is never saved, so renaming it can't affect anyone's choice.
+        VoicePreferences.setPreferredVoice(context, RuneVoxVoice.EnGb)
+        assertTrue(rawPreferences.all.isEmpty())
 
         // Cross-locale, unknown, pack ID, or non-string stored preferences must safely fall back to
         // built-in defaults.

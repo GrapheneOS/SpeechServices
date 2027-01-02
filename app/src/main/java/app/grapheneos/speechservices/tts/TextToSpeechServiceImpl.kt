@@ -212,12 +212,14 @@ class TextToSpeechServiceImpl : TextToSpeechService() {
         lang: String,
         country: String?,
         variant: String?,
-    ): String? = checkLanguageAvailability(lang, country, variant) { localeKey ->
-        VoicePreferences.getPreferredVoice(applicationContext, localeKey)
-    }.voice?.voiceName
+    ): String? = checkLanguageAvailability(lang, country, variant).voice?.localeKey
 
     override fun onIsValidVoiceName(voiceName: String): Int =
-        if (getRuneVoxVoiceByName(voiceName) != null) TextToSpeech.SUCCESS else TextToSpeech.ERROR
+        if (supportedVoices.any { it.name == voiceName }) {
+            TextToSpeech.SUCCESS
+        } else {
+            TextToSpeech.ERROR
+        }
 
     override fun onLoadVoice(voiceName: String): Int {
         val status = onIsValidVoiceName(voiceName)

@@ -4,7 +4,7 @@
     <string name="tts_settings_title">Voices</string>
     <string name="tts_settings_navigate_up">Navigate up</string>
     <string name="tts_settings_reset">Reset</string>
-    <string name="tts_settings_hint">Choose the default voice for each English region and tap play to preview. Switch regions using Language in Android text-to-speech settings; active apps apply changes when they restart or reselect the language.</string>
+    <string name="tts_settings_hint">Choose the default voice for each English region and tap play to preview. Apps that use the default voice switch the next time they speak. Switch regions using Language in Android text-to-speech settings; open apps may need a restart to use a new region.</string>
     <string name="tts_settings_section_other">Other English regions</string>
     <string name="tts_settings_default_badge">Built-in default</string>
     <string name="tts_settings_preview_voice">Preview %1$s</string>

@@ -46,10 +46,10 @@ To build a debug-signed, minified APK (`app.grapheneos.speechservices.debug`):
 
 ## Instrumentation tests
 
-These run on a connected device. They cover every voice, speech rate and pitch,
-word highlighting, text with its own spoken form (`TtsSpan`), date order,
-stopping speech, unloading under memory pressure, voice previews, and the voice
-settings screen.
+These run on a connected device. They cover every voice, changing the voice of
+an app that is already connected, speech rate and pitch, word highlighting, text
+with its own spoken form (`TtsSpan`), date order, stopping speech, unloading
+under memory pressure, voice previews, and the voice settings screen.
 
 ```sh
 ./gradlew :app:connectedDebugAndroidTest
