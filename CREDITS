@@ -276,7 +276,7 @@ Licensed under Creative Commons Attribution 4.0 International
 
 ## RuneVox (`librunevox_android.so`)
 
-Source: [RuneVox](https://github.com/GrapheneOS/runevox/tree/1c866b6acca891327be6c5fca94a42edb5c7f9cc)
+Source: [RuneVox](https://github.com/GrapheneOS/runevox/tree/dc9c2760e969538f9eb473124a1929d5221531d7)
 License: MIT License
 
 - `lib/arm64-v8a/librunevox_android.so` and `lib/x86_64/librunevox_android.so` in the APK: built from source with `android/build-native.sh`.

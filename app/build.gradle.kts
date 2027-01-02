@@ -9,7 +9,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-private val runeVoxCommit = "1c866b6acca891327be6c5fca94a42edb5c7f9cc"
+private val runeVoxCommit = "dc9c2760e969538f9eb473124a1929d5221531d7"
 private val runeVoxDirectory = providers.gradleProperty("runevoxDirectory")
     .orElse(providers.environmentVariable("RUNEVOX_DIRECTORY"))
     .map(rootProject::file)
